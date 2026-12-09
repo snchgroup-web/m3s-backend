@@ -636,6 +636,22 @@ app.get('/api/intelligence/latest/:artifact(html|pdf|reference)', async (req, re
 // The Boussole contains internal governance context and must never be a public static asset.
 app.get('/api/boussole/latest/html', authenticateRequest, createBoussoleArtifactHandler());
 
+app.get('/api/glossary/registry', authenticateRequest, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const [rows] = await bigquery.dataset(DATASET_ID).table('glossaire_central_consultation')
+      .getRows({ maxResults: 2 });
+    if (rows.length !== 1) throw new Error('Invalid registry size');
+    const registry = JSON.parse(rows[0].payload);
+    if (registry.sourceId !== 'DOC_000178' || !Array.isArray(registry.entries) || !registry.entries.length) {
+      throw new Error('Invalid registry');
+    }
+    res.json(registry);
+  } catch {
+    res.status(503).json({ error: 'Glossaire central indisponible' });
+  }
+});
+
 // ============================================================================
 // HEALTH CHECK
 // ============================================================================
