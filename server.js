@@ -446,12 +446,23 @@ app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, creden
     const permissions = financePermissionsForUser(req.user);
     return permissions.includes(FINANCE_PERMISSIONS.READ) && permissions.includes(FINANCE_PERMISSIONS.WRITE);
   },
-  resolveExpense: async id => {
+  listReviewExpenses: async () => {
+    if (!financeSources.resolved) throw Error('FINANCE_SOURCE_UNAVAILABLE');
+    // Only the expense reference and caption. The detail route rechecks the unique row and GED scope.
+    const [rows] = await bigquery.query(financeQueryOptions(`
+      SELECT \`Nr REF\` AS id, DESIGNATION AS description FROM ${financeTableRef('expenses')}
+      WHERE LENGTH(TRIM(\`Nr REF\`)) BETWEEN 1 AND 128
+      QUALIFY COUNT(*) OVER (PARTITION BY \`Nr REF\`) = 1
+      ORDER BY DATE DESC, \`Nr REF\` DESC LIMIT 100`));
+    return rows;
+  },
+  resolveExpense: async (id, { review = false } = {}) => {
     if (typeof id !== 'string' || !id.trim() || id.length > 128 || !financeSources.resolved) return null;
     const table = financeTableRef('expenses');
-    const [rows] = await bigquery.query({ query: `SELECT \`Nr REF\` AS id FROM ${table} WHERE \`Nr REF\`=@id LIMIT 2`,
+    const fields = review && expenseAmountsReady ? ', ' + sourceAmountSelect : '';
+    const [rows] = await bigquery.query({ query: `SELECT \`Nr REF\` AS id${fields} FROM ${table} WHERE \`Nr REF\`=@id LIMIT 2`,
       params: { id }, location: financeSources.location || DATASET_LOCATION });
-    return rows.length === 1 ? { id: rows[0].id, source: table.replace(/`/g, '') } : null;
+    return rows.length === 1 ? { ...rows[0], source: table.replace(/`/g, '') } : null;
   },
   resolveIncome: async id => {
     if (typeof id !== 'string' || !id.trim() || id.length > 128 || !financeSources.resolved) return null;
