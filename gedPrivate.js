@@ -14,7 +14,7 @@ const reference = (scope, row) => ({ key: objectKey(scope, row.document_id), gen
   size: row.byte_size, sha256: row.document_id });
 
 function createGedRouter({ policy, authenticate, getServices, financeRead, financeWrite, canAttachExpense, resolveExpense,
-  resolveIncome,
+  resolveIncome, paymentReviewEnabled = false, listReviewExpenses,
   origins = ['https://seneswiss-group.com'] }) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -45,8 +45,8 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
     next();
   });
   const handle = fn => async (req, res, next) => { try { await fn(req, res); } catch (error) { next(error); } };
-  async function linkedDocuments(req, spec) {
-    const expense = await spec.resolve(req.params[spec.id]);
+  async function linkedDocuments(req, spec, resolved) {
+    const expense = resolved || await spec.resolve(req.params[spec.id]);
     if (!expense) fail('GED_NOT_FOUND');
     const { register } = await getServices();
     if (!register.lifecycle) fail('GED_LIFECYCLE_NOT_ENABLED');
@@ -66,6 +66,21 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
     }
     return result;
   }
+  if (paymentReviewEnabled && financeRead && listReviewExpenses && resolveExpense) {
+    router.get('/payment-reviews', financeRead, handle(async (_req, res) => {
+      const { register } = await getServices();
+      if (!register.lifecycle || !register.expenseLinks) fail('GED_LIFECYCLE_NOT_ENABLED');
+      const rows = await listReviewExpenses();
+      if (!Array.isArray(rows) || rows.length > 100) fail('GED_UNAVAILABLE');
+      const ids = new Set();
+      const expenses = rows.map(({ id, description }) => {
+        if (typeof id !== 'string' || !id.trim() || id.length > 128 || ids.has(id)) fail('GED_UNAVAILABLE');
+        ids.add(id);
+        return { id, description: typeof description === 'string' ? description : '' };
+      });
+      res.json({ success: true, readOnly: true, expenses });
+    }));
+  }
   const linkSpecs = [
     { path: 'expenses', id: 'expenseId', resolve: resolveExpense, list: 'expenseLinks', attach: 'attachExpenseDocument' },
     { path: 'income', id: 'incomeId', resolve: resolveIncome, list: 'incomeLinks', attach: 'attachIncomeDocument' }
@@ -74,6 +89,13 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
   const route = `/${spec.path}/:${spec.id}/documents`;
   if (financeRead && spec.resolve) {
     router.get(route, financeRead, handle(async (req, res) => {
+      if (paymentReviewEnabled && spec.path === 'expenses' && req.query.review === '1') {
+        const expense = await spec.resolve(req.params.expenseId, { review: true });
+        if (!expense || expense.id !== req.params.expenseId) fail('GED_NOT_FOUND');
+        const documents = await linkedDocuments(req, spec, expense);
+        const review = require('./financePaymentEvidence').paymentEvidence(expense, documents);
+        return res.json({ success: true, documents, review });
+      }
       res.json({ success: true, documents: await linkedDocuments(req, spec) });
     }));
     router.get(`${route}/:id/content`, financeRead, handle(async (req, res) => {
@@ -223,7 +245,7 @@ async function assertDatabaseAccess(pool, lifecycleEnabled = false, incomeLinksE
 }
 
 function createGedRuntime({ env, identityRuntime, credentials, financeRead, financeWrite, canAttachExpense,
-  resolveExpense, resolveIncome, dependencies = {} }) {
+  resolveExpense, resolveIncome, listReviewExpenses, dependencies = {} }) {
   let policy;
   try { policy = readPolicy(env); } catch { policy = null; }
   let ready;
@@ -254,7 +276,8 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
     return ready;
   };
   return createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices,
-    financeRead, financeWrite, canAttachExpense, resolveExpense,
+    financeRead, financeWrite, canAttachExpense, resolveExpense, listReviewExpenses,
+    paymentReviewEnabled: env.M3S_CB2_RECEIPTS_ENABLED === 'true',
     resolveIncome: env.M3S_GED_INCOME_LINKS_ENABLED === 'true' ? resolveIncome : undefined });
 }
 
