@@ -129,6 +129,7 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
     const { register } = await getServices();
     const rows = await (register.lifecycle ? register.lifecycle.list(req.gedScope) : register.list(req.gedScope));
     res.json({ success: true, documents: rows.map(row => publicRecord(row, policy)),
+      ...(policy.profile === 'scans-v3' ? { approvalLimit: 100 } : {}),
       approved: policy.documents.map(item => ({ ...item, category: categoryFor(item), contentType: contentTypeFor(item) })),
       capabilities: { expenseAttach: Boolean(financeRead && financeWrite && canAttachExpense?.(req) &&
         resolveExpense && register.lifecycle &&
