@@ -17,9 +17,10 @@ const identifier = value => typeof value === 'string' && value.trim() === value 
 function readPolicy(env) {
   if (env.M3S_GED_PRIVATE_ENABLED !== 'true') return null;
   const profile = env.M3S_GED_IMPORT_PROFILE || 'pilot-v1';
-  if (!['pilot-v1', 'scans-v2'].includes(profile)) fail('GED_CONFIGURATION_DENIED');
-  const maxBytes = profile === 'scans-v2' ? SCAN_MAX_BYTES : MAX_BYTES;
-  const maxDocuments = profile === 'scans-v2' ? 64 : 10;
+  if (!['pilot-v1', 'scans-v2', 'scans-v3'].includes(profile)) fail('GED_CONFIGURATION_DENIED');
+  const maxBytes = profile === 'pilot-v1' ? MAX_BYTES : SCAN_MAX_BYTES;
+  // The lifecycle, register and clients currently list at most 100 items.
+  const maxDocuments = { 'pilot-v1': 10, 'scans-v2': 64, 'scans-v3': 100 }[profile];
   if (env.M3S_IDENTITY_MODE !== 'google' || env.API_REQUIRE_AUTH !== 'true') fail('GED_CONFIGURATION_DENIED');
   let binding, owner, manifest;
   try {

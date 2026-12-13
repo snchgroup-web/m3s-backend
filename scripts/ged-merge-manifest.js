@@ -1,9 +1,10 @@
 const { readPolicy } = require('../gedPrivatePolicy');
 
 // Local candidate preparation only. This does not approve, scan or upload files.
-function mergeManifest(previous, additions) {
+function mergeManifest(previous, additions, profile = 'scans-v2') {
+  if (!['scans-v2', 'scans-v3'].includes(profile)) throw new Error('GED_CONFIGURATION_DENIED');
   const owner = { userId: 'local-validation', organizationId: 'local-validation' };
-  const env = { M3S_GED_PRIVATE_ENABLED: 'true', M3S_GED_IMPORT_PROFILE: 'scans-v2',
+  const env = { M3S_GED_PRIVATE_ENABLED: 'true', M3S_GED_IMPORT_PROFILE: profile,
     M3S_IDENTITY_MODE: 'google', API_REQUIRE_AUTH: 'true',
     M3S_GED_OWNER_JSON: JSON.stringify(owner),
     M3S_IDENTITY_BINDING_JSON: JSON.stringify({ ...owner, active: true }) };
