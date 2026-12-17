@@ -11,6 +11,10 @@ const ref = s => typeof s === 'string' && /^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(
   !/(^|[._:-])(SIM|DEMO|TEST|FIXTURE|SANDBOX)([._:-]|$)/i.test(s);
 const instant = s => typeof s === 'string' && Number.isFinite(Date.parse(s)) &&
   new Date(s).toISOString() === s;
+// CRM also provides a calendar date for invoices. Preserve its precision.
+// Compare those dates on the Dakar calendar, which shares UTC dates.
+const day = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) &&
+  Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
 const amount = s => typeof s === 'string' && /^[1-9][0-9]*$/.test(s) && Number.isSafeInteger(Number(s));
 function reserve(keys, key) {
   consistent(!keys.has(key));
@@ -25,7 +29,8 @@ function pair(rows, scopeHash) {
   for (const r of rows) {
     required(r.scope_hash === scopeHash);
     consistent(ref(r.sale_id) && ref(r.customer_id) && ref(r.reference) &&
-      r.currency === 'XOF' && instant(r.event_time) && amount(r.value_text));
+      r.currency === 'XOF' && amount(r.value_text) &&
+      (instant(r.event_time) || (r.kind === 'facture' && day(r.event_time))));
     if (r.kind === 'vente') {
       reserve(acceptances, r.reference);
       consistent(!sales.has(r.sale_id));
@@ -42,7 +47,8 @@ function pair(rows, scopeHash) {
   for (const [id, bill] of invoices) {
     const sale = sales.get(id);
     consistent(sale && sale.customer_id === bill.customer_id &&
-      sale.value_text === bill.value_text && bill.event_time >= sale.event_time);
+      sale.value_text === bill.value_text &&
+      bill.event_time >= (day(bill.event_time) ? sale.event_time.slice(0, 10) : sale.event_time));
   }
   return [...sales.values()].sort((a,b) => b.event_time.localeCompare(a.event_time) ||
     a.sale_id.localeCompare(b.sale_id)).map(sale => {
