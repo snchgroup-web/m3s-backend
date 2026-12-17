@@ -323,10 +323,24 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
       env.M3S_GED_INCOME_LINKS_ENABLED === 'true' && env.M3S_GED_LIFECYCLE_ENABLED === 'true') {
     // Independent of the SQL pool. A GED database outage must not block BigQuery backups.
     if (decisionSource && registerDecisionBackup) {
-      registerDecisionBackup(async () => {
+      async function backupServices() {
         const { createDecisionBackupStore } = await import('./gedPrivateStorage.mjs');
-        const store = createDecisionBackupStore(privateStoreOptions(8 * 1024 * 1024));
-        return require('./financeDecisionBackup').backupDecisions(decisionSource(), ownerScope(policy), store);
+        const options = privateStoreOptions(8 * 1024 * 1024);
+        return { store: createDecisionBackupStore(options), bucket: options.bucket };
+      }
+      registerDecisionBackup(async run => {
+        const { store, bucket } = await backupServices();
+        return require('./financeDecisionBackup').backupDecisions(decisionSource(), ownerScope(policy), store,
+          async saved => {
+            // Failure of the dated receipt must not rerun a successful backup.
+            try { await require('./financeDecisionCheck').recordRun(bucket, run, saved); }
+            catch { console.warn('CB2_RECEIPT_18 unavailable'); }
+          });
+      }, async () => {
+        const services = await backupServices();
+        return require('./financeDecisionCheck').checkOnce({
+          ...services, snapshot: () => decisionSource().snapshot(ownerScope(policy))
+        });
       });
     }
     // Internal startup probe only. No HTTP introspection, rows or customer IDs.

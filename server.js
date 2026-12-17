@@ -438,10 +438,10 @@ const rhReturnHost = createQualifiedReturnHost({ env: process.env, identityRunti
 app.use(RH_PREFIX, rhReturnHost.router);
 app.use(RH_PREFIX, rhDocumentHost.router);
 app.use(RH_PREFIX, rhReadHost.router);
-let inspectPaymentSources, runDecisionBackup;
+let inspectPaymentSources, runDecisionBackup, checkDecisionBackup;
 app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, credentials: googleCredentials,
   registerPaymentProbe: probe => { inspectPaymentSources = probe; },
-  registerDecisionBackup: run => { runDecisionBackup = run; },
+  registerDecisionBackup: (run, check) => { runDecisionBackup = run; checkDecisionBackup = check; },
   decisionSource: () => require('./financeDecisionRead').decisionReader({
     bigquery, projectId: PROJECT_ID, datasetId: DATASET_ID
   }),
@@ -2263,6 +2263,9 @@ const startServer = async () => {
           '193282d45a1acbcd54fb48cfca05bc754fc6780fa1db845ee2b0793dd1ad4686') {
       require('./financeDecisionBackup').scheduleDecisionBackup(runDecisionBackup,
         state => console.log('CB2_DECISION_BACKUP', JSON.stringify(state)));
+      const control = require('./financeDecisionCheck');
+      control.scheduleCheck(checkDecisionBackup, result => control.publishStatus(bigquery, result),
+        state => console.log('CB2_CHECK_18', JSON.stringify(state)));
     }
     if (inspectPaymentSources) {
       inspectPaymentSources()

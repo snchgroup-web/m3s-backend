@@ -13,7 +13,7 @@ function dailySlot(date) {
   return p.hour + p.minute >= '0345' ? [p.year, p.month, p.day].join('-') : null;
 }
 
-async function backupDecisions(source, scope, store) {
+async function backupDecisions(source, scope, store, afterVerified) {
   const bytes = await source.snapshot(scope);
   const sha256 = digest(bytes);
   const key = 'backups/cb2/decisions-v1/' + sha256 + '.bin';
@@ -22,6 +22,7 @@ async function backupDecisions(source, scope, store) {
   const saved = await store.putIfAbsent({ key, bytes });
   if (saved.key !== key || saved.sha256 !== sha256 || saved.size !== bytes.length)
     fail('STORAGE_INTEGRITY_FAILED');
+  if (afterVerified) await afterVerified(saved);
   return saved.created ? 'created' : 'verified';
 }
 
@@ -32,7 +33,7 @@ function scheduleDecisionBackup(run, log, { now = () => new Date(), every = setI
     if (busy || at.getTime() < retryAfter || (!boot && (!slot || slot === completed))) return;
     busy = true;
     try {
-      const result = await run();
+      const result = await run({started:at.getTime(),trigger:boot ? 'boot' : 'daily'});
       if (result !== 'created' && result !== 'verified') throw Error('BACKUP_INCOMPLETE');
       log({ result, trigger: boot ? 'boot' : 'daily', schedule: '03:45 Europe/Zurich' });
       completed = slot;
