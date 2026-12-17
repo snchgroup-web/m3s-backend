@@ -23,7 +23,7 @@ function reserve(keys, key) {
 
 // Match by scoped identifiers only. An unbilled sale is valid. Do not infer
 // settlement, an amount received or the existence of a file from these facts.
-function pair(rows, scopeHash) {
+function pair(rows, scopeHash, selected) {
   const sales = new Map(), invoices = new Map();
   const acceptances = new Set(), numbers = new Set(), versions = new Set();
   for (const r of rows) {
@@ -53,8 +53,11 @@ function pair(rows, scopeHash) {
   return [...sales.values()].sort((a,b) => b.event_time.localeCompare(a.event_time) ||
     a.sale_id.localeCompare(b.sale_id)).map(sale => {
     const bill = invoices.get(sale.sale_id);
-    return { id: sale.sale_id, acceptedAt: sale.event_time, currency: sale.currency,
-      price: Number(sale.value_text), invoice: bill ? { reference: bill.reference, issuedAt: bill.event_time } : null };
+    const detail = selected === sale.sale_id;
+    return { ...(detail ? { customerId: sale.customer_id, acceptanceRef: sale.reference } : {}),
+      id: sale.sale_id, acceptedAt: sale.event_time, currency: sale.currency,
+      price: Number(sale.value_text), invoice: bill ? { reference: bill.reference, issuedAt: bill.event_time,
+        ...(detail ? { version: bill.ged_version } : {}) } : null };
   });
 }
 
@@ -88,20 +91,26 @@ function salesReader({ bigquery, projectId, datasetId }) {
     LIMIT 201`;
   const options = scope => ({ query, params: { scope }, location: 'US', useLegacySql: false,
     useQueryCache: false, maximumBytesBilled: '30000000' });
+  async function load(scope, selected) {
+    if (!HASH.test(scope?.tenant) || !HASH.test(scope?.owner)) fail('GED_ACCESS_DENIED');
+    const scopeHash = digest(JSON.stringify([scope.tenant, scope.owner]));
+    const before = await metadata();
+    const [rows] = await bigquery.query(options(scopeHash));
+    required(Array.isArray(rows) && rows.length <= 200);
+    const after = await metadata();
+    required(before.every((etag,i)=>etag === after[i]));
+    return pair(rows,scopeHash,selected);
+  }
   return {
     async probe() {
       await metadata();
       await bigquery.createQueryJob({ ...options(''), dryRun: true });
     },
-    async read(scope) {
-      if (!HASH.test(scope?.tenant) || !HASH.test(scope?.owner)) fail('GED_ACCESS_DENIED');
-      const scopeHash = digest(JSON.stringify([scope.tenant, scope.owner]));
-      const before = await metadata();
-      const [rows] = await bigquery.query(options(scopeHash));
-      required(Array.isArray(rows) && rows.length <= 200);
-      const after = await metadata();
-      required(before.every((etag,i)=>etag === after[i]));
-      return pair(rows,scopeHash);
+    read: scope => load(scope),
+    async selected(scope, id) {
+      if (!ref(id)) fail('GED_INVALID_COMMAND');
+      const matches = (await load(scope, id)).filter(s => s.id.toUpperCase() === id.toUpperCase());
+      return matches.length === 1 && matches[0].id === id ? matches[0] : null;
     }
   };
 }

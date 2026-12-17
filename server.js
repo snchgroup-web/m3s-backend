@@ -442,6 +442,10 @@ let inspectPaymentSources, runDecisionBackup, checkDecisionBackup;
 app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, credentials: googleCredentials,
   registerPaymentProbe: probe => { inspectPaymentSources = probe; },
   registerDecisionBackup: (run, check) => { runDecisionBackup = run; checkDecisionBackup = check; },
+  // Optional first dossier. Server only. No fallback, discovery or client overrides.
+  firstReview: process.env.M3S_CB2_FIRST_READ_JSON ? {
+    bigquery, select: () => JSON.parse(process.env.M3S_CB2_FIRST_READ_JSON)
+  } : null,
   decisionSource: () => require('./financeDecisionRead').decisionReader({
     bigquery, projectId: PROJECT_ID, datasetId: DATASET_ID
   }),

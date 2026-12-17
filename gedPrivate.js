@@ -16,7 +16,7 @@ const reference = (scope, row) => ({ key: objectKey(scope, row.document_id), gen
   size: row.byte_size, sha256: row.document_id });
 
 function createGedRouter({ policy, authenticate, getServices, financeRead, financeWrite, canAttachExpense, resolveExpense,
-  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource, salesSource, decisionSource,
+  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource, salesSource, decisionSource, firstReview = null,
   origins = ['https://seneswiss-group.com'] }) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -90,13 +90,19 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
   if (paymentReviewEnabled && financeRead && resolveIncome && reviewIncomeSource && salesSource) {
     router.get('/payment-reviews/sales', financeRead, handle(async (req, res) => {
       if (Object.keys(req.query).length) fail('GED_INVALID_COMMAND');
-      const { register, inspect } = await getServices();
+      const services = await getServices();
+      const { register, inspect } = services;
       if (!register.lifecycle || !register.incomeCandidates) fail('GED_LIFECYCLE_NOT_ENABLED');
       const states = await inspect();
       if (states.sales !== 'missing' || states.invoices !== 'missing') fail('CB2_REVIEW_REQUIRED');
-      const sales = await salesSource().read(req.gedScope);
+      const salesReader = salesSource();
+      const sales = await salesReader.read(req.gedScope);
       const decisionRegister = decisionSource ? await readDecisionState(decisionSource, req.gedScope) : undefined;
-      res.json({ success: true, readOnly: true, canConfirm: false, sales, decisionRegister });
+      const dossier = firstReview ? await require('./financeDossierRead').readDossier({
+        firstReview, req, policy, services, salesReader, sales, reader: reviewIncomeSource(),
+        resolveIncome, decisionSource, reference, documents: row => linkedDocuments(req, { list: 'incomeLinks' }, row, true)
+      }) : null;
+      res.json({ success: true, readOnly: true, canConfirm: false, sales, decisionRegister, ...(dossier ? { dossier } : {}) });
     }));
   }
   const linkSpecs = [
@@ -281,7 +287,7 @@ async function assertDatabaseAccess(pool, lifecycleEnabled = false, incomeLinksE
 
 function createGedRuntime({ env, identityRuntime, credentials, financeRead, financeWrite, canAttachExpense,
   resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, registerDecisionBackup,
-  salesSource, decisionSource, dependencies = {} }) {
+  salesSource, decisionSource, firstReview = null, dependencies = {} }) {
   let policy;
   try { policy = readPolicy(env); } catch { policy = null; }
   function privateStoreOptions(maxBytes) {
@@ -315,7 +321,7 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
     if (!ready) ready = initialize().catch(error => { ready = null; throw error; });
     return ready;
   };
-  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource, salesSource, decisionSource,
+  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource, salesSource, decisionSource, firstReview,
     financeRead, financeWrite, canAttachExpense, resolveExpense, listReviewExpenses,
     paymentReviewEnabled: env.M3S_CB2_RECEIPTS_ENABLED === 'true',
     resolveIncome: env.M3S_GED_INCOME_LINKS_ENABLED === 'true' ? resolveIncome : undefined });
