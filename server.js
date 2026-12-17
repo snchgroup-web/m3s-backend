@@ -438,9 +438,10 @@ const rhReturnHost = createQualifiedReturnHost({ env: process.env, identityRunti
 app.use(RH_PREFIX, rhReturnHost.router);
 app.use(RH_PREFIX, rhDocumentHost.router);
 app.use(RH_PREFIX, rhReadHost.router);
-let inspectPaymentSources;
+let inspectPaymentSources, runDecisionBackup;
 app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, credentials: googleCredentials,
   registerPaymentProbe: probe => { inspectPaymentSources = probe; },
+  registerDecisionBackup: run => { runDecisionBackup = run; },
   decisionSource: () => require('./financeDecisionRead').decisionReader({
     bigquery, projectId: PROJECT_ID, datasetId: DATASET_ID
   }),
@@ -2256,6 +2257,13 @@ const startServer = async () => {
   }
 
   const server = app.listen(PORT, () => {
+    // Preview also has an environment called production. Pin the actual web service.
+    if (runDecisionBackup && process.env.RAILWAY_ENVIRONMENT_NAME === 'production' &&
+        require('./gedPrivatePolicy').digest(process.env.RAILWAY_PROJECT_ID + '/' + process.env.RAILWAY_SERVICE_ID) ===
+          '193282d45a1acbcd54fb48cfca05bc754fc6780fa1db845ee2b0793dd1ad4686') {
+      require('./financeDecisionBackup').scheduleDecisionBackup(runDecisionBackup,
+        state => console.log('CB2_DECISION_BACKUP', JSON.stringify(state)));
+    }
     if (inspectPaymentSources) {
       inspectPaymentSources()
         .then(state => console.log('CB2_READ_ONLY', JSON.stringify(state)))

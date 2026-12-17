@@ -280,9 +280,18 @@ async function assertDatabaseAccess(pool, lifecycleEnabled = false, incomeLinksE
 }
 
 function createGedRuntime({ env, identityRuntime, credentials, financeRead, financeWrite, canAttachExpense,
-  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, salesSource, decisionSource, dependencies = {} }) {
+  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, registerDecisionBackup,
+  salesSource, decisionSource, dependencies = {} }) {
   let policy;
   try { policy = readPolicy(env); } catch { policy = null; }
+  function privateStoreOptions(maxBytes) {
+    if (credentials?.client_email !== 'm3s-backend@mon-projet-data-2sg.iam.gserviceaccount.com' || !credentials.private_key) fail('GED_STORAGE_IDENTITY_DENIED');
+    const { Storage } = dependencies.storage || require('@google-cloud/storage');
+    const bucket = new Storage({ credentials, projectId: 'mon-projet-data-2sg', timeout: 10000,
+      retryOptions: { autoRetry: false, maxRetries: 0, totalTimeout: 15 } }).bucket('m3s-ged-prive-mon-projet-data-2sg');
+    return { enabled: true, bucket, target: {
+      bucketName: 'm3s-ged-prive-mon-projet-data-2sg', projectNumber: '39747051341', location: 'EUROPE-WEST6', maxBytes } };
+  }
   let ready;
   async function initialize() {
     let pool;
@@ -294,12 +303,7 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
       const incomeLinksEnabled = env.M3S_GED_INCOME_LINKS_ENABLED === 'true';
       await assertDatabaseAccess(pool, lifecycleEnabled, incomeLinksEnabled);
       const { createPrivateObjectStore } = await import('./gedPrivateStorage.mjs');
-      if (credentials?.client_email !== 'm3s-backend@mon-projet-data-2sg.iam.gserviceaccount.com' || !credentials.private_key) fail('GED_STORAGE_IDENTITY_DENIED');
-      const { Storage } = dependencies.storage || require('@google-cloud/storage');
-      const bucket = new Storage({ credentials, projectId: 'mon-projet-data-2sg', timeout: 10000,
-        retryOptions: { autoRetry: false, maxRetries: 0, totalTimeout: 15 } }).bucket('m3s-ged-prive-mon-projet-data-2sg');
-      const storage = createPrivateObjectStore({ enabled: true, bucket, target: {
-        bucketName: 'm3s-ged-prive-mon-projet-data-2sg', projectNumber: '39747051341', location: 'EUROPE-WEST6', maxBytes: policy.maxBytes || MAX_BYTES } });
+      const storage = createPrivateObjectStore(privateStoreOptions(policy.maxBytes || MAX_BYTES));
       return { register: createRegister(pool, { maxBytes: policy.maxBytes, lifecyclePolicy: lifecycleEnabled ? policy : undefined, incomeLinksEnabled }),
         inspect: () => inspectRegisters(pool), storage };
     } catch {
@@ -317,6 +321,14 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
     resolveIncome: env.M3S_GED_INCOME_LINKS_ENABLED === 'true' ? resolveIncome : undefined });
   if (policy && financeRead && registerPaymentProbe && reviewIncomeSource && resolveIncome && env.M3S_CB2_RECEIPTS_ENABLED === 'true' &&
       env.M3S_GED_INCOME_LINKS_ENABLED === 'true' && env.M3S_GED_LIFECYCLE_ENABLED === 'true') {
+    // Independent of the SQL pool. A GED database outage must not block BigQuery backups.
+    if (decisionSource && registerDecisionBackup) {
+      registerDecisionBackup(async () => {
+        const { createDecisionBackupStore } = await import('./gedPrivateStorage.mjs');
+        const store = createDecisionBackupStore(privateStoreOptions(8 * 1024 * 1024));
+        return require('./financeDecisionBackup').backupDecisions(decisionSource(), ownerScope(policy), store);
+      });
+    }
     // Internal startup probe only. No HTTP introspection, rows or customer IDs.
     registerPaymentProbe(async () => {
       const { inspect } = await getServices();

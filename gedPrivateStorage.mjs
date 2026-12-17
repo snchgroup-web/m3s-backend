@@ -15,7 +15,16 @@ const sanitize = error => {
   fail('STORAGE_UNAVAILABLE');
 };
 
-export function createPrivateObjectStore({ bucket, target, enabled = false } = {}) {
+export function createPrivateObjectStore(options) {
+  return createStore(options, KEY);
+}
+
+// Separate key space. The GED reader still rejects every backup key.
+export function createDecisionBackupStore(options) {
+  return createStore(options, /^backups\/cb2\/decisions-v1\/[a-f0-9]{64}\.bin$/);
+}
+
+function createStore({ bucket, target, enabled = false } = {}, allowedKey) {
   if (enabled !== true) fail('STORAGE_NOT_ENABLED');
   if (!bucket || typeof bucket.getMetadata !== 'function' || typeof bucket.file !== 'function' ||
       !target || typeof target.bucketName !== 'string' ||
@@ -27,7 +36,7 @@ export function createPrivateObjectStore({ bucket, target, enabled = false } = {
   const expected = Object.freeze({ ...target });
 
   const checkKey = key => {
-    if (typeof key !== 'string' || !KEY.test(key)) fail('INVALID_OBJECT_KEY');
+    if (typeof key !== 'string' || !allowedKey.test(key)) fail('INVALID_OBJECT_KEY');
   };
   const checkTarget = async () => {
     const [metadata] = await bucket.getMetadata();
