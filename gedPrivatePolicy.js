@@ -53,10 +53,14 @@ function readPolicy(env) {
   return Object.freeze({ owner: Object.freeze({ ...owner }), documents: Object.freeze(documents), profile, maxBytes });
 }
 
+function ownerScope(policy) {
+  return Object.freeze({ tenant: digest(policy.owner.organizationId), owner: digest(policy.owner.userId) });
+}
+
 function scopeFor(policy, principal) {
   if (!policy || principal?.authProvider !== 'google' ||
       principal.id !== policy.owner.userId || principal.tenantId !== policy.owner.organizationId) fail('GED_ACCESS_DENIED');
-  return Object.freeze({ tenant: digest(principal.tenantId), owner: digest(principal.id) });
+  return ownerScope(policy);
 }
 
 function hasSignature(entry, bytes) {
@@ -79,4 +83,4 @@ function approvedDocument(policy, id, bytes) {
   return entry;
 }
 
-module.exports = { HASH, MAX_BYTES, SCAN_MAX_BYTES, DOCX_MIME, extensionFor, contentTypeFor, categoryFor, digest, fail, readPolicy, scopeFor, approvedDocument };
+module.exports = { HASH, MAX_BYTES, SCAN_MAX_BYTES, DOCX_MIME, extensionFor, contentTypeFor, categoryFor, digest, fail, readPolicy, scopeFor, ownerScope, approvedDocument };

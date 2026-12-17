@@ -1,6 +1,7 @@
 const express = require('express');
 const { checkIncomeEvidence, inspectRegisters } = require('./financePaymentSources');
-const { MAX_BYTES, extensionFor, contentTypeFor, categoryFor, readPolicy, scopeFor, approvedDocument, fail } = require('./gedPrivatePolicy');
+const { readDecisionState } = require('./financeDecisionRead');
+const { MAX_BYTES, extensionFor, contentTypeFor, categoryFor, readPolicy, scopeFor, ownerScope, approvedDocument, fail } = require('./gedPrivatePolicy');
 const { createRegister, validateExpenseDocumentLink } = require('./gedPrivateRegister');
 const PREFIX = '/api/ged/private';
 const isPrivateGedRoute = path => path.toLowerCase() === PREFIX || path.toLowerCase().startsWith(`${PREFIX}/`);
@@ -15,7 +16,7 @@ const reference = (scope, row) => ({ key: objectKey(scope, row.document_id), gen
   size: row.byte_size, sha256: row.document_id });
 
 function createGedRouter({ policy, authenticate, getServices, financeRead, financeWrite, canAttachExpense, resolveExpense,
-  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource, salesSource,
+  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource, salesSource, decisionSource,
   origins = ['https://seneswiss-group.com'] }) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -94,7 +95,8 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
       const states = await inspect();
       if (states.sales !== 'missing' || states.invoices !== 'missing') fail('CB2_REVIEW_REQUIRED');
       const sales = await salesSource().read(req.gedScope);
-      res.json({ success: true, readOnly: true, canConfirm: false, sales });
+      const decisionRegister = decisionSource ? await readDecisionState(decisionSource, req.gedScope) : undefined;
+      res.json({ success: true, readOnly: true, canConfirm: false, sales, decisionRegister });
     }));
   }
   const linkSpecs = [
@@ -278,7 +280,7 @@ async function assertDatabaseAccess(pool, lifecycleEnabled = false, incomeLinksE
 }
 
 function createGedRuntime({ env, identityRuntime, credentials, financeRead, financeWrite, canAttachExpense,
-  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, salesSource, dependencies = {} }) {
+  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, salesSource, decisionSource, dependencies = {} }) {
   let policy;
   try { policy = readPolicy(env); } catch { policy = null; }
   let ready;
@@ -309,7 +311,7 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
     if (!ready) ready = initialize().catch(error => { ready = null; throw error; });
     return ready;
   };
-  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource, salesSource,
+  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource, salesSource, decisionSource,
     financeRead, financeWrite, canAttachExpense, resolveExpense, listReviewExpenses,
     paymentReviewEnabled: env.M3S_CB2_RECEIPTS_ENABLED === 'true',
     resolveIncome: env.M3S_GED_INCOME_LINKS_ENABLED === 'true' ? resolveIncome : undefined });
@@ -327,7 +329,9 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
       if (states.sales === 'missing' && states.invoices === 'missing' && salesSource) {
         try { await salesSource().probe(); sales = 'dry-run-ok'; } catch { /* fail closed */ }
       }
-      return { ged: states.ged, income, sales, invoices: sales,
+      // The startup check uses the configured owner only, never a client-supplied scope.
+      const decisions = decisionSource ? await readDecisionState(decisionSource, ownerScope(policy)) : undefined;
+      return { ged: states.ged, income, sales, invoices: sales, decisions,
         readOnly: true, canConfirm: false, selected: false };
     });
   }
