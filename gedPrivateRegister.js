@@ -31,12 +31,12 @@ const publicFinancialLink = (row, kind) => Object.freeze({
 function createRegister(pool, { lifecyclePolicy, maxBytes = MAX_BYTES, incomeLinksEnabled = false } = {}) {
   if (![MAX_BYTES, SCAN_MAX_BYTES].includes(maxBytes)) fail('GED_REGISTER_UNAVAILABLE');
   if (typeof pool?.connect !== 'function') fail('GED_REGISTER_UNAVAILABLE');
-  async function transaction(scope, work) {
+  async function transaction(scope, work, readOnly = false) {
     if (!scope || !HASH.test(scope.tenant) || !HASH.test(scope.owner)) fail('GED_ACCESS_DENIED');
     let client, broken = false;
     try {
       client = await pool.connect();
-      await client.query('BEGIN');
+      await client.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
       await client.query("SELECT set_config('m3s.tenant', $1, true), set_config('m3s.owner', $2, true)", [scope.tenant, scope.owner]);
       const result = await work(client);
       await client.query('COMMIT');
@@ -137,6 +137,28 @@ function createRegister(pool, { lifecyclePolicy, maxBytes = MAX_BYTES, incomeLin
     expenseLinks: expenseLinks.list,
     attachIncomeDocument: incomeLinks?.attach || null,
     incomeLinks: incomeLinks?.list || null,
+    // Inverse lookup for a single scoped review. Rank before filtering references:
+    // an old revision must never bring back a detached or corrected document.
+    incomeCandidates: incomeLinks ? (scope, source, refs, versions) => transaction(scope, async client => {
+      if (typeof source !== 'string' || !source || source.length > 256 ||
+          !Array.isArray(refs) || !refs.length || refs.length > 101 ||
+          refs.some(ref => typeof ref !== 'string' || !ref.trim() || ref.length > 140) ||
+          !Array.isArray(versions) || refs.length !== versions.length ||
+          versions.some(hash => !HASH.test(hash))) fail('GED_INVALID_COMMAND');
+      const { rows } = await client.query(`WITH latest AS (
+        SELECT DISTINCT ON (income_id, document_id) income_id, document_id, document_version_id,
+          revision, action, document_role, external_reference
+        FROM ged_private.income_document_links
+        WHERE tenant=$1 AND owner_id=$2 AND income_source=$3
+        ORDER BY income_id, document_id, revision DESC
+      ), active AS (SELECT * FROM latest WHERE action='attach')
+      SELECT * FROM active WHERE income_id IN (
+        SELECT income_id FROM active
+        WHERE external_reference=ANY($4::text[]) OR document_version_id=ANY($5::text[])
+      ) ORDER BY income_id, document_id LIMIT 201`, [scope.tenant, scope.owner, source, refs, versions]);
+      if (rows.length > 200) fail('GED_REGISTER_UNAVAILABLE');
+      return rows.map(row => publicFinancialLink(row, 'income'));
+    }, true) : null,
     lifecycle: lifecyclePolicy ? require('./gedLifecycle').createLifecycle({ transaction, read, policy: lifecyclePolicy }) : null,
     list: scope => transaction(scope, async client => {
       const { rows } = await client.query(`SELECT tenant, owner_id, document_id, filename, byte_size, generation, created_at

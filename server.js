@@ -438,7 +438,16 @@ const rhReturnHost = createQualifiedReturnHost({ env: process.env, identityRunti
 app.use(RH_PREFIX, rhReturnHost.router);
 app.use(RH_PREFIX, rhDocumentHost.router);
 app.use(RH_PREFIX, rhReadHost.router);
+let inspectPaymentSources;
 app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, credentials: googleCredentials,
+  registerPaymentProbe: probe => { inspectPaymentSources = probe; },
+  reviewIncomeSource: () => {
+    if (!financeSources.resolved) throw Error('FINANCE_SOURCE_UNAVAILABLE');
+    return require('./financePaymentSources').incomeReader({
+      bigquery, source: financeTableRef('income').replace(/`/g, ''),
+      location: financeSources.location || DATASET_LOCATION, amountsReady: incomeAmountsReady
+    });
+  },
   // GED authorization stays mandatory even when legacy API_REQUIRE_AUTH is disabled.
   financeRead: createFinanceAuthorizationMiddleware(FINANCE_PERMISSIONS.READ),
   financeWrite: createFinanceAuthorizationMiddleware(FINANCE_PERMISSIONS.WRITE),
@@ -2239,6 +2248,11 @@ const startServer = async () => {
   }
 
   const server = app.listen(PORT, () => {
+    if (inspectPaymentSources) {
+      inspectPaymentSources()
+        .then(state => console.log('CB2_READ_ONLY', JSON.stringify(state)))
+        .catch(() => console.warn('CB2_READ_ONLY unavailable'));
+    }
   console.log(`
 ╔════════════════════════════════════════════════════════════════╗
 ║  🚀 M3S BACKEND API - FIXED & RUNNING                         ║
