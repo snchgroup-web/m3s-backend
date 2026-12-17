@@ -441,6 +441,11 @@ app.use(RH_PREFIX, rhReadHost.router);
 let inspectPaymentSources;
 app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, credentials: googleCredentials,
   registerPaymentProbe: probe => { inspectPaymentSources = probe; },
+  salesSource: () => {
+    if (!financeSources.resolved || financeSources.income !== 'income' || !incomeAmountsReady)
+      throw Error('FINANCE_SOURCE_UNAVAILABLE');
+    return require('./financeSalesRead').salesReader({ bigquery, projectId: PROJECT_ID, datasetId: DATASET_ID });
+  },
   reviewIncomeSource: () => {
     if (!financeSources.resolved) throw Error('FINANCE_SOURCE_UNAVAILABLE');
     return require('./financePaymentSources').incomeReader({

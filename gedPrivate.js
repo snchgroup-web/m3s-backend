@@ -15,7 +15,7 @@ const reference = (scope, row) => ({ key: objectKey(scope, row.document_id), gen
   size: row.byte_size, sha256: row.document_id });
 
 function createGedRouter({ policy, authenticate, getServices, financeRead, financeWrite, canAttachExpense, resolveExpense,
-  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource,
+  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource, salesSource,
   origins = ['https://seneswiss-group.com'] }) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -84,6 +84,17 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
         ...(reviewIncomeSource && resolveIncome && register.incomeCandidates ? {
           saleReview: { readOnly: true, canConfirm: false, status: 'NO_SALE_SELECTED' }
         } : {}) });
+    }));
+  }
+  if (paymentReviewEnabled && financeRead && resolveIncome && reviewIncomeSource && salesSource) {
+    router.get('/payment-reviews/sales', financeRead, handle(async (req, res) => {
+      if (Object.keys(req.query).length) fail('GED_INVALID_COMMAND');
+      const { register, inspect } = await getServices();
+      if (!register.lifecycle || !register.incomeCandidates) fail('GED_LIFECYCLE_NOT_ENABLED');
+      const states = await inspect();
+      if (states.sales !== 'missing' || states.invoices !== 'missing') fail('CB2_REVIEW_REQUIRED');
+      const sales = await salesSource().read(req.gedScope);
+      res.json({ success: true, readOnly: true, canConfirm: false, sales });
     }));
   }
   const linkSpecs = [
@@ -207,7 +218,7 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
     res.send(bytes);
   }));
   router.use((error, _req, res, _next) => {
-    const lifecycleStatus = { GED_VERSION_CONFLICT: 409, GED_INVALID_COMMAND: 400, GED_INVALID_TITLE: 400,
+    const lifecycleStatus = { CB2_REVIEW_REQUIRED: 409, GED_VERSION_CONFLICT: 409, GED_INVALID_COMMAND: 400, GED_INVALID_TITLE: 400,
       GED_DOCUMENT_TRASHED: 409, GED_DOCUMENT_NOT_TRASHED: 409, GED_REVISION_LIMIT: 409, GED_VERSION_NOT_APPROVED: 400,
       GED_VERSION_ALREADY_LINKED: 409, GED_VERSION_NOT_ROOT: 409, GED_NOT_FOUND: 404, GED_LIFECYCLE_NOT_ENABLED: 503 }[error?.code];
     if (lifecycleStatus) return res.status(lifecycleStatus).json({ success: false, code: error.code });
@@ -267,7 +278,7 @@ async function assertDatabaseAccess(pool, lifecycleEnabled = false, incomeLinksE
 }
 
 function createGedRuntime({ env, identityRuntime, credentials, financeRead, financeWrite, canAttachExpense,
-  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, dependencies = {} }) {
+  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, salesSource, dependencies = {} }) {
   let policy;
   try { policy = readPolicy(env); } catch { policy = null; }
   let ready;
@@ -298,7 +309,7 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
     if (!ready) ready = initialize().catch(error => { ready = null; throw error; });
     return ready;
   };
-  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource,
+  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource, salesSource,
     financeRead, financeWrite, canAttachExpense, resolveExpense, listReviewExpenses,
     paymentReviewEnabled: env.M3S_CB2_RECEIPTS_ENABLED === 'true',
     resolveIncome: env.M3S_GED_INCOME_LINKS_ENABLED === 'true' ? resolveIncome : undefined });
@@ -310,7 +321,14 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
       const states = await inspect();
       let income = 'unavailable';
       try { await reviewIncomeSource().probe(); income = 'dry-run-ok'; } catch { /* fail closed */ }
-      return { ...states, income, readOnly: true, canConfirm: false, selected: false };
+      // The SQL schemas were qualification candidates. The deployed sales and
+      // invoice registers live beside Finance income, with no duplicate store.
+      let sales = 'unavailable';
+      if (states.sales === 'missing' && states.invoices === 'missing' && salesSource) {
+        try { await salesSource().probe(); sales = 'dry-run-ok'; } catch { /* fail closed */ }
+      }
+      return { ged: states.ged, income, sales, invoices: sales,
+        readOnly: true, canConfirm: false, selected: false };
     });
   }
   return router;
