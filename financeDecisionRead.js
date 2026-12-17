@@ -24,12 +24,43 @@ function decisionReader({ bigquery, projectId, datasetId }) {
   }
 
   return {
+    // No public action or executor. The same scoped reader checks both sides of the review.
+    planFirstDecision(context, choice) {
+      return require('./financeDecisionGuard').planFirstDecision({
+        ...context, readState: current => this.read(current)
+      }, choice);
+    },
+    // Internal backup path. Do not pass these rows to the HTTP layer.
+    async snapshot(scope) {
+      if (![scope?.tenant, scope?.owner].every(v => typeof v === 'string' && HASH.test(v)))
+        fail('GED_ACCESS_DENIED');
+      const scopeHash = digest(JSON.stringify([scope.tenant, scope.owner]));
+      const before = await version();
+      const [rows] = await bigquery.query({
+        query: `SELECT scope_hash, sale_id, source_hash, event_json
+          FROM \`${projectId}.${datasetId}.${name}\` WHERE scope_hash = @scope
+          ORDER BY sale_id LIMIT 102`,
+        params: { scope: scopeHash }, location: 'US', useLegacySql: false,
+        useQueryCache: false, maximumBytesBilled: '20000000'
+      });
+      required(before === await version() && Array.isArray(rows) && rows.length > 0 &&
+        rows.length <= 101 && rows.every(row => row.scope_hash === scopeHash &&
+          fields.every(k => typeof row[k] === 'string' && row[k].length > 0)) &&
+        new Set(rows.map(row => row.sale_id)).size === rows.length &&
+        rows.some(row => row.sale_id === 'MUTEX' && row.source_hash === 'v1'));
+      // Deterministic serialization independent of request time and field order.
+      return Buffer.from(JSON.stringify({ format: 'cb2.revue.1', table: name,
+        schema: fields.map(name => ({ name, type: 'STRING', mode: 'REQUIRED' })),
+        rows: rows.map(row => fields.map(k => row[k])) }));
+    },
     async read(scope) {
       if (![scope?.tenant, scope?.owner].every(v => typeof v === 'string' && HASH.test(v)))
         fail('GED_ACCESS_DENIED');
       const before = await version();
       const [rows] = await bigquery.query({
-        query: `SELECT COUNTIF(sale_id = 'MUTEX') = 1 AS unique_control,
+        query: `SELECT COUNTIF(sale_id = 'MUTEX') = 1
+              AND COUNT(*) = COUNT(DISTINCT UPPER(TRIM(sale_id)))
+              AND COUNTIF(TRIM(sale_id) = '') = 0 AS unique_control,
             COUNTIF(sale_id = 'MUTEX' AND source_hash = 'v1' AND event_json = 'initial') = 1 AS initial_control,
             COUNT(*) = 1 AS control_only
           FROM \`${projectId}.${datasetId}.${name}\` WHERE scope_hash = @scope`,
