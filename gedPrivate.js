@@ -1,4 +1,5 @@
 const express = require('express');
+const { checkIncomeEvidence, inspectRegisters } = require('./financePaymentSources');
 const { MAX_BYTES, extensionFor, contentTypeFor, categoryFor, readPolicy, scopeFor, approvedDocument, fail } = require('./gedPrivatePolicy');
 const { createRegister, validateExpenseDocumentLink } = require('./gedPrivateRegister');
 const PREFIX = '/api/ged/private';
@@ -14,7 +15,7 @@ const reference = (scope, row) => ({ key: objectKey(scope, row.document_id), gen
   size: row.byte_size, sha256: row.document_id });
 
 function createGedRouter({ policy, authenticate, getServices, financeRead, financeWrite, canAttachExpense, resolveExpense,
-  resolveIncome, paymentReviewEnabled = false, listReviewExpenses,
+  resolveIncome, paymentReviewEnabled = false, listReviewExpenses, reviewIncomeSource,
   origins = ['https://seneswiss-group.com'] }) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -45,7 +46,7 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
     next();
   });
   const handle = fn => async (req, res, next) => { try { await fn(req, res); } catch (error) { next(error); } };
-  async function linkedDocuments(req, spec, resolved) {
+  async function linkedDocuments(req, spec, resolved, currentOnly = false) {
     const expense = resolved || await spec.resolve(req.params[spec.id]);
     if (!expense) fail('GED_NOT_FOUND');
     const { register } = await getServices();
@@ -57,6 +58,7 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
     for (const link of links) {
       const root = roots.find(row => row.root_id === link.document_id);
       if (!root || root.trashed || categoryFor(approvedDocument(policy, root.root_id)) !== 'finance') continue;
+      if (currentOnly && root.document_id !== link.document_version_id) continue;
       if (categoryFor(approvedDocument(policy, link.document_version_id)) !== 'finance') continue;
       const history = await register.lifecycle.history(req.gedScope, root.root_id);
       if (!history.some(event => event.current_document_id === link.document_version_id)) continue;
@@ -78,7 +80,10 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
         ids.add(id);
         return { id, description: typeof description === 'string' ? description : '' };
       });
-      res.json({ success: true, readOnly: true, expenses });
+      res.json({ success: true, readOnly: true, expenses,
+        ...(reviewIncomeSource && resolveIncome && register.incomeCandidates ? {
+          saleReview: { readOnly: true, canConfirm: false, status: 'NO_SALE_SELECTED' }
+        } : {}) });
     }));
   }
   const linkSpecs = [
@@ -88,6 +93,22 @@ function createGedRouter({ policy, authenticate, getServices, financeRead, finan
   for (const spec of linkSpecs) {
   const route = `/${spec.path}/:${spec.id}/documents`;
   if (financeRead && spec.resolve) {
+    if (paymentReviewEnabled && spec.path === 'income' && reviewIncomeSource) {
+      router.get('/payment-reviews/income/:incomeId', financeRead, handle(async (req, res) => {
+        if (Object.keys(req.query).length) fail('GED_INVALID_COMMAND');
+        const reader = reviewIncomeSource();
+        const { register } = await getServices();
+        if (!register.incomeCandidates || !register.lifecycle) fail('GED_LIFECYCLE_NOT_ENABLED');
+        const id = req.params.incomeId;
+        const receipt = await spec.resolve(id);
+        if (!receipt || receipt.id !== id || receipt.source !== reader.source) fail('GED_NOT_FOUND');
+        const documents = await linkedDocuments(req, spec, receipt, true);
+        if (!documents.length) fail('GED_NOT_FOUND');
+        const review = await checkIncomeEvidence({ id, reader, register, scope: req.gedScope, documents });
+        // No document names, other income IDs, totals or sale details in this response.
+        res.json({ success: true, review });
+      }));
+    }
     router.get(route, financeRead, handle(async (req, res) => {
       if (paymentReviewEnabled && spec.path === 'expenses' && req.query.review === '1') {
         const expense = await spec.resolve(req.params.expenseId, { review: true });
@@ -246,7 +267,7 @@ async function assertDatabaseAccess(pool, lifecycleEnabled = false, incomeLinksE
 }
 
 function createGedRuntime({ env, identityRuntime, credentials, financeRead, financeWrite, canAttachExpense,
-  resolveExpense, resolveIncome, listReviewExpenses, dependencies = {} }) {
+  resolveExpense, resolveIncome, listReviewExpenses, reviewIncomeSource, registerPaymentProbe, dependencies = {} }) {
   let policy;
   try { policy = readPolicy(env); } catch { policy = null; }
   let ready;
@@ -266,7 +287,8 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
         retryOptions: { autoRetry: false, maxRetries: 0, totalTimeout: 15 } }).bucket('m3s-ged-prive-mon-projet-data-2sg');
       const storage = createPrivateObjectStore({ enabled: true, bucket, target: {
         bucketName: 'm3s-ged-prive-mon-projet-data-2sg', projectNumber: '39747051341', location: 'EUROPE-WEST6', maxBytes: policy.maxBytes || MAX_BYTES } });
-      return { register: createRegister(pool, { maxBytes: policy.maxBytes, lifecyclePolicy: lifecycleEnabled ? policy : undefined, incomeLinksEnabled }), storage };
+      return { register: createRegister(pool, { maxBytes: policy.maxBytes, lifecyclePolicy: lifecycleEnabled ? policy : undefined, incomeLinksEnabled }),
+        inspect: () => inspectRegisters(pool), storage };
     } catch {
       if (pool) await pool.end().catch(() => {});
       fail('GED_UNAVAILABLE');
@@ -276,10 +298,22 @@ function createGedRuntime({ env, identityRuntime, credentials, financeRead, fina
     if (!ready) ready = initialize().catch(error => { ready = null; throw error; });
     return ready;
   };
-  return createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices,
+  const router = createGedRouter({ policy, authenticate: identityRuntime.authenticate, getServices, reviewIncomeSource,
     financeRead, financeWrite, canAttachExpense, resolveExpense, listReviewExpenses,
     paymentReviewEnabled: env.M3S_CB2_RECEIPTS_ENABLED === 'true',
     resolveIncome: env.M3S_GED_INCOME_LINKS_ENABLED === 'true' ? resolveIncome : undefined });
+  if (policy && financeRead && registerPaymentProbe && reviewIncomeSource && resolveIncome && env.M3S_CB2_RECEIPTS_ENABLED === 'true' &&
+      env.M3S_GED_INCOME_LINKS_ENABLED === 'true' && env.M3S_GED_LIFECYCLE_ENABLED === 'true') {
+    // Internal startup probe only. No HTTP introspection, rows or customer IDs.
+    registerPaymentProbe(async () => {
+      const { inspect } = await getServices();
+      const states = await inspect();
+      let income = 'unavailable';
+      try { await reviewIncomeSource().probe(); income = 'dry-run-ok'; } catch { /* fail closed */ }
+      return { ...states, income, readOnly: true, canConfirm: false, selected: false };
+    });
+  }
+  return router;
 }
 
 module.exports = { PREFIX, isPrivateGedRoute, createGedRouter, createGedRuntime, databaseOptions, assertDatabaseAccess };
