@@ -300,7 +300,7 @@ const createManagementPortfolioHandlers = ({
         const checkedOn = row?.verified_on?.value || row?.verified_on;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(checkedOn) || !Number.isFinite(Date.parse(checkedOn))) continue;
         // No structured work status in this registry. Unknown wording must never reopen a job.
-        const completed = file.completed?.test(row.display_state || '');
+        const completed = /^Travaux clôturés\./iu.test(row.display_state) || file.completed?.test(row.display_state || '');
         data.push({ id: file.id, checkedOn, status: completed ? 'completed' : 'review' });
       }
       return res.json({ success: true, data, partial: data.length !== visible.length });
