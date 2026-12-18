@@ -593,6 +593,7 @@ app.post('/api/administration/correspondence', authenticateRequest, administrati
 app.put('/api/administration/correspondence/:id', authenticateRequest, administrationRegistryHandlers.updateCorrespondence);
 app.delete('/api/administration/correspondence/:id', authenticateRequest, administrationRegistryHandlers.deleteCorrespondence);
 app.get('/api/administration/audit', authenticateRequest, administrationRegistryHandlers.listAuditEvents);
+app.get('/api/management/portfolio/incidents', authenticateRequest, managementPortfolioHandlers.getIncidents);
 app.get('/api/management/portfolio/summary', authenticateRequest, managementPortfolioHandlers.getSummary);
 app.get('/api/production/service-followup', authenticateRequest, managementPortfolioHandlers.getServiceFollowup);
 

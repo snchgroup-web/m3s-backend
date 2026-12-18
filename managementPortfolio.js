@@ -9,6 +9,13 @@ const SERVICE_SOURCE_TYPES = Object.freeze({
   'GD-009': 'rh_tools'
 });
 
+// Only publish a typed checkpoint. Administrative activity is not a work order.
+const INCIDENT_FILES = [
+  { ref: 'GD-003', type: 'villa_lr1_worksite', id: 'windows', completed: /\bpeinture terminées?[.]/iu },
+  { ref: 'GD-004', type: 'villa_lr1_incident', id: 'water', completed: /\bmini-forage clôturé[.]/iu },
+  { ref: 'GD-011', type: 'villa_lr1_incident', id: 'wall', restricted: true }
+];
+
 const field = (name, type = 'STRING', mode = 'REQUIRED') => ({ name, type, mode });
 const MANAGEMENT_TABLE_CONTRACTS = Object.freeze({
   management_portfolios: {
@@ -261,6 +268,47 @@ const createManagementPortfolioHandlers = ({
     }
   };
 
+  const getIncidents = async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const tenantId = String(req.user?.tenantId || req.user?.organizationId || '').trim();
+    if (!tenantId) return res.status(401).json({ success: false, code: 'INCIDENTS_UNAUTHENTICATED' });
+    const permissions = new Set(Array.isArray(req.user.permissions) ? req.user.permissions : []);
+    if (!permissions.has(PERMISSIONS.RESOURCES_READ)) {
+      return res.status(403).json({ success: false, code: 'INCIDENTS_FORBIDDEN' });
+    }
+    const restricted = permissions.has(PERMISSIONS.RESOURCES_RESTRICTED);
+    const visible = INCIDENT_FILES.filter(file => !file.restricted || restricted);
+    const portfolioId = seed.portfolio.portfolio_id;
+    try {
+      const [rows] = await bigquery.query({
+        query: `SELECT tenant_id, portfolio_id, dossier_id, dossier_type, confidentiality,
+            record_status, verified_on, display_state
+          FROM ${dossiers}
+          WHERE tenant_id=@tenant_id AND portfolio_id=@portfolio_id
+            AND dossier_id IN UNNEST(@refs) AND record_status='validated_for_integration'
+            AND (confidentiality='internal' OR (confidentiality='restricted' AND @restricted))
+          ORDER BY verified_on DESC, updated_at DESC`,
+        params: { tenant_id: tenantId, portfolio_id: portfolioId, refs: visible.map(file => file.ref), restricted },
+        location
+      });
+      const data = [];
+      for (const file of visible) {
+        const row = rows.find(r => r.dossier_id === file.ref && r.tenant_id === tenantId &&
+          r.portfolio_id === portfolioId && r.dossier_type === file.type &&
+          r.record_status === 'validated_for_integration' &&
+          r.confidentiality === (file.restricted ? 'restricted' : 'internal'));
+        const checkedOn = row?.verified_on?.value || row?.verified_on;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(checkedOn) || !Number.isFinite(Date.parse(checkedOn))) continue;
+        // No structured work status in this registry. Unknown wording must never reopen a job.
+        const completed = file.completed?.test(row.display_state || '');
+        data.push({ id: file.id, checkedOn, status: completed ? 'completed' : 'review' });
+      }
+      return res.json({ success: true, data, partial: data.length !== visible.length });
+    } catch {
+      return res.status(503).json({ success: false, code: 'INCIDENTS_UNAVAILABLE' });
+    }
+  };
+
   const getServiceFollowup = async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     const tenantId = String(req.user?.tenantId || req.user?.organizationId || '').trim();
@@ -314,7 +362,7 @@ const createManagementPortfolioHandlers = ({
     }
   };
 
-  return { getSummary, getServiceFollowup };
+  return { getSummary, getServiceFollowup, getIncidents };
 };
 
 module.exports = {
