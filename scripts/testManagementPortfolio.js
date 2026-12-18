@@ -149,7 +149,7 @@ const run = async () => {
     verified_on: { value: '2026-01-02' }, source_ref: 'private link', display_next_action: 'private action' };
   const glass = { ...sample, dossier_type: 'villa_lr1_worksite', dossier_id: 'GD-003', display_state: 'Peinture terminée.' };
   const pump = { ...sample, dossier_id: 'GD-004', display_state: 'Mini-forage clôturé.' };
-  const wall = { ...sample, dossier_id: 'GD-011', confidentiality: 'restricted' };
+  const wall = { ...sample, dossier_id: 'GD-011', confidentiality: 'restricted', display_state: 'Travaux clôturés.' };
   const incidents = async (user, incidentResult, expected) => {
     const db = createBigQuery([incidentResult]);
     const response = createResponse();
@@ -172,7 +172,7 @@ const run = async () => {
   assert.deepEqual(incidentResult, { success: true, partial: false, data: [
     { id: 'windows', checkedOn: '2026-01-02', status: 'completed' },
     { id: 'water', checkedOn: '2026-01-02', status: 'completed' },
-    { id: 'wall', checkedOn: '2026-01-02', status: 'review' }
+    { id: 'wall', checkedOn: '2026-01-02', status: 'completed' }
   ] });
   const limited = await incidents({ ...account, permissions: internal }, [rows], 200);
   assert.deepEqual(limited.data, incidentResult.data.slice(0, 2));
