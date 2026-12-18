@@ -140,6 +140,49 @@ const run = async () => {
   assert.equal(unavailableResponse.statusCode, 503);
   assert.equal(unavailableResponse.body.code, 'MANAGEMENT_PORTFOLIO_SOURCE_UNAVAILABLE');
 
+  const { PERMISSIONS } = require('../administrationRegistries');
+  const { portfolio_id } = require('../referentiels/managementPortfolioSeed.json').portfolio;
+  const internal = [PERMISSIONS.RESOURCES_READ];
+  const owner = [...internal, PERMISSIONS.RESOURCES_RESTRICTED];
+  const sample = { tenant_id: 'tenant', portfolio_id, record_status: 'validated_for_integration',
+    status: 'active', dossier_type: 'villa_lr1_incident', confidentiality: 'internal',
+    verified_on: { value: '2026-01-02' }, source_ref: 'private link', display_next_action: 'private action' };
+  const glass = { ...sample, dossier_type: 'villa_lr1_worksite', dossier_id: 'GD-003', display_state: 'Peinture terminée.' };
+  const pump = { ...sample, dossier_id: 'GD-004', display_state: 'Mini-forage clôturé.' };
+  const wall = { ...sample, dossier_id: 'GD-011', confidentiality: 'restricted' };
+  const incidents = async (user, incidentResult, expected) => {
+    const db = createBigQuery([incidentResult]);
+    const response = createResponse();
+    response.set = (key, value) => assert.deepEqual([key, value], ['Cache-Control', 'private, no-store']);
+    await createManagementPortfolioHandlers({ ...config, bigquery: db }).getIncidents({ user }, response);
+    assert.equal(response.statusCode, expected);
+    if (expected === 401 || expected === 403) assert.equal(db.calls.length, 0);
+    else {
+      assert.equal(db.calls.length, 1);
+      assert.match(db.calls[0].query, /^SELECT /);
+      assert.equal(db.calls[0].params.refs.includes('GD-011'), user.permissions.includes(PERMISSIONS.RESOURCES_RESTRICTED));
+    }
+    return response.body;
+  };
+  await incidents(null, [], 401);
+  await incidents({ tenantId: 'tenant', permissions: [] }, [], 403);
+  const account = { tenantId: 'tenant', permissions: owner };
+  const rows = [{ ...glass, tenant_id: 'other' }, glass, pump, wall, { ...pump, display_state: 'older' }];
+  const incidentResult = await incidents(account, [rows], 200);
+  assert.deepEqual(incidentResult, { success: true, partial: false, data: [
+    { id: 'windows', checkedOn: '2026-01-02', status: 'completed' },
+    { id: 'water', checkedOn: '2026-01-02', status: 'completed' },
+    { id: 'wall', checkedOn: '2026-01-02', status: 'review' }
+  ] });
+  const limited = await incidents({ ...account, permissions: internal }, [rows], 200);
+  assert.deepEqual(limited.data, incidentResult.data.slice(0, 2));
+  assert.equal(limited.partial, false);
+  const partial = await incidents(account, [[{ ...glass, record_status: 'draft' }, { ...pump, display_state: '' },
+    { ...wall, portfolio_id: 'wrong' }]], 200);
+  assert.equal(partial.partial, true);
+  assert.deepEqual(partial.data, [{ id: 'water', checkedOn: '2026-01-02', status: 'review' }]);
+  await incidents(account, new Error('private'), 503);
+
   console.log('Management portfolio tests: OK');
 };
 
