@@ -455,7 +455,8 @@ test('server wiring places budget parser before global parser, auth before every
   const budgetParser = source.indexOf("app.use('/api/finance/budget-drafts', createBudgetBodyMiddleware())");
   const generalParser = source.indexOf("app.use((req, res, next) => hasPrivateBody(req.path) ? next() : generalJsonBody(req, res, next))");
   assert(budgetParser > 0 && generalParser > budgetParser);
-  assert(source.includes('const hasPrivateBody = path => isPrivateGedRoute(path) || isPrivateRhRoute(path)'));
+  // Both GED paths, HR and service payloads must keep their dedicated body parsers.
+  assert(source.includes('const hasPrivateBody = path => isPrivateGedRoute(path) || isInstitutionalGedRoute(path) || isPrivateRhRoute(path) || isProductionServiceRoute(path);'));
   assert(source.includes("const generalJsonBody = express.json({ limit: '50mb' })"));
   const guard = source.indexOf("app.use('/api/finance/budget-drafts', authenticateRequest, requireCurrentBudgetAccount)");
   assert(guard > 0);
