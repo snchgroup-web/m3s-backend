@@ -13,12 +13,12 @@ const text = value => typeof value === 'string' && value.trim().length > 0
 // Existing documentary catalogues are not executable project/assignment records.
 function createTaskReferenceSource({ bigquery, projectId, datasetId, location = 'US',
   directoryPath, directoryEnabled = false, directoryAllowedRoles = new Set(),
-  readDirectory = readDirectoryDocument, activationEnabled = false }) {
+  readDirectory = readDirectoryDocument, outgoingBatch, activationEnabled = false }) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(projectId)
     || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(datasetId)) throw new Error('TASK_INVALID_TARGET');
   const dossierIds = Object.keys(SERVICE_SOURCE_TYPES);
   const executable = createStandardisationReferenceReader({ bigquery, projectId, datasetId, location });
-  const evidenceSource = createStandardisationEvidenceQualifier({ bigquery, projectId, datasetId, location });
+  const evidenceSource = createStandardisationEvidenceQualifier({ bigquery, projectId, datasetId, location, outgoingBatch });
   const loadForActor = async ({ tenantId, actorId, permissions, role }) => {
       if (!tenantId || !actorId || !Array.isArray(permissions) || !permissions.includes(PERMISSIONS.RESOURCES_READ)) {
         throw Object.assign(new Error('TASK_FORBIDDEN'), { code: 'TASK_FORBIDDEN', status: 403 });

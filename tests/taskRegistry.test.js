@@ -586,3 +586,34 @@ test('provenance strings reach SQL only through bound parameters', async () => {
   assert.equal(JSON.parse(request.params.source_origin_json).reference, reference);
   assert.doesNotMatch(request.query, /DELETE FROM important/);
 });
+
+test('outgoing proof must match the stable task, with visibility and uniqueness fenced inside the transaction', async () => {
+  const bind = binding => ({ ...binding, async qualifySources({ captureOutgoing }) {
+    captureOutgoing({ task: body().reference, rows: [{ id: 'COR-TEST' }] });
+    return true;
+  } });
+  const f = fixture({ bindingChange: bind });
+  const response = await f.call('create');
+  assert.equal(response.statusCode, 201);
+  const write = f.calls.find(c => c.query.includes('BEGIN TRANSACTION'));
+  assert.deepEqual(JSON.parse(write.params.outgoing_rows), [{ id: 'COR-TEST' }]);
+  const guard = write.query.split('BEGIN TRANSACTION;')[1].split('INSERT INTO')[0];
+  assert.match(guard, /administration_correspondence/);
+  assert.match(guard, /created_by_user_id=@owner_user_id/);
+  assert.match(guard, /TASK_SOURCE_UNQUALIFIED/);
+  assert.match(guard, /TASK_DUPLICATE_REFERENCE/);
+  const other = fixture({ bindingChange: bind });
+  const refused = await other.call('create', { body: { ...body(), reference: 'DIFFERENT-REFERENCE' } });
+  assert.equal(refused.body.code, 'TASK_SOURCE_UNQUALIFIED');
+  assert.ok(!other.calls.some(c => c.query.includes('BEGIN TRANSACTION')));
+});
+
+test('source changed between the precheck and transaction remains a refusal without disclosing details', async () => {
+  const f = fixture({ queryResult: ({ query }) => {
+    if (query.includes('BEGIN TRANSACTION')) throw Error('TASK_SOURCE_UNQUALIFIED private data');
+  } });
+  const res = await f.call('create');
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.code, 'TASK_SOURCE_UNQUALIFIED');
+  assert.doesNotMatch(JSON.stringify(res.body), /private data/);
+});

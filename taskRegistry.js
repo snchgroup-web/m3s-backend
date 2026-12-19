@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { outgoingGuard } = require('./taskOutgoingFollowUp');
 const { hasExpectedBigQueryTableContract } = require('./bigQueryTableContract');
 const { PERMISSIONS, ADMINISTRATION_TABLE_CONTRACTS } = require('./administrationRegistries');
 const { TASK_EXECUTION_CONTRACT_VERSION, normalizeTaskExecutionContext,
@@ -146,6 +147,7 @@ function createTaskRegistryHandlers({ bigquery, projectId, datasetId, location =
     let code = /^(TASK_(INVALID|CONTRACT_MISMATCH|CONFLICT|DUPLICATE_REFERENCE|POTENTIAL_HISTORICAL_DUPLICATE|SOURCE_UNAVAILABLE|FORBIDDEN|UNAUTHENTICATED|CONTEXT_INVALID|CONTEXT_SOURCE_UNAVAILABLE|CONTEXT_REFERENCE_UNQUALIFIED|SOURCE_LINK_INVALID|SOURCE_LINK_DUPLICATE|ASSIGNMENT_UNQUALIFIED|SOURCE_UNQUALIFIED))$/.test(error.code || '')
       ? error.code : 'TASK_SOURCE_UNAVAILABLE';
     if (/TASK_DUPLICATE_REFERENCE/.test(error.message)) code = 'TASK_DUPLICATE_REFERENCE';
+    else if (/TASK_SOURCE_UNQUALIFIED/.test(error.message)) code = 'TASK_SOURCE_UNQUALIFIED';
     else if (/TASK_CONFLICT|TASK_FINANCIAL_CONTEXT_CHANGED|concurrent update|transaction.*aborted/i.test(error.message)) code = 'TASK_CONFLICT';
     const unavailable = ['TASK_SOURCE_UNAVAILABLE', 'TASK_CONTEXT_SOURCE_UNAVAILABLE'].includes(code);
     const status = error.status || (unavailable ? 503 : ['TASK_CONFLICT', 'TASK_DUPLICATE_REFERENCE'].includes(code) ? 409 : 400);
@@ -400,11 +402,12 @@ function createTaskRegistryHandlers({ bigquery, projectId, datasetId, location =
       if (!bound) throw fail('TASK_CONTEXT_SOURCE_UNAVAILABLE', 503);
       const context = await resolveTaskExecutionContext(task.execution_context,
         { tenantId: actor.tenant_id, catalogue: bound.catalogue });
-      let assignment, sourcesAllowed;
+      let assignment, sourcesAllowed, outgoing;
       try {
         assignment = await bound.resolveAssignment({ assignee_agent_id: task.assignee_agent_id,
           team_id: task.team_id, function_id: task.function_id, module: task.module, context });
-        sourcesAllowed = await bound.qualifySources({ source_links: task.source_links, source_origin: task.source_origin, context });
+        sourcesAllowed = await bound.qualifySources({ source_links: task.source_links, source_origin: task.source_origin,
+          context, taskReference: task.reference, captureOutgoing: rule => { outgoing = rule; } });
       } catch { throw fail('TASK_CONTEXT_SOURCE_UNAVAILABLE', 503); }
       if (!plain(assignment) || assignment.tenant_id !== actor.tenant_id || assignment.governance_status !== 'approved'
         || assignment.status !== 'active' || assignment.assignee_agent_id !== task.assignee_agent_id
@@ -428,6 +431,13 @@ function createTaskRegistryHandlers({ bigquery, projectId, datasetId, location =
         payload_hash: digest(persisted), event_at: now(), audit_id: `AUD-${crypto.randomUUID()}`,
         metadata_json: JSON.stringify({ contract_version: TASK_EXECUTION_CONTRACT_VERSION, changed_fields: DATA_NAMES }) };
       const types = Object.fromEntries(DATA_FIELDS.map(f => [f.name, f.type === 'INTEGER' ? 'INT64' : 'STRING']));
+      let outgoingFence = '';
+      if (outgoing) {
+        const expectedId = digest([TASK_EXECUTION_CONTRACT_VERSION, actor.tenant_id, normalizeKey(outgoing.task)]);
+        if (id !== 'TASK-' + expectedId || financeMutation) throw fail('TASK_SOURCE_UNQUALIFIED');
+        params.outgoing_rows = JSON.stringify(outgoing.rows);
+        outgoingFence = outgoingGuard(table('administration_correspondence'));
+      }
       let financeFence = '';
       if (financeMutation) {
         const guard = bound.financialWriteGuard;
@@ -513,6 +523,7 @@ function createTaskRegistryHandlers({ bigquery, projectId, datasetId, location =
         BEGIN TRANSACTION;
         ${fence(financeMutation)}
         ${financeFence}
+        ${outgoingFence}
         ASSERT NOT EXISTS(SELECT 1 FROM ${tasks} WHERE ${claimConflict}) AS 'TASK_DUPLICATE_REFERENCE';
         ${command}
         CREATE TEMP TABLE task_result AS SELECT scoped.*, ${replayName} AS replayed

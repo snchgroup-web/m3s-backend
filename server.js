@@ -495,6 +495,7 @@ app.use(GED_PREFIX, createGedRuntime({ env: process.env, identityRuntime, creden
   }
 }));
 const standardTaskReferences = createTaskReferenceSource({ bigquery, projectId: PROJECT_ID, datasetId: DATASET_ID,
+  outgoingBatch: process.env.M3S_TASK_OUTGOING_BATCH_JSON,
   location: DATASET_LOCATION, directoryPath: RH001_DIRECTORY_PATH,
   directoryEnabled: RH001_MEMBERS_DIRECTORY_ENABLED, directoryAllowedRoles: RH001_MEMBERS_DIRECTORY_ALLOWED_ROLES,
   activationEnabled: process.env.M3S_TASK_STANDARDISATION_ENABLED === 'true' });

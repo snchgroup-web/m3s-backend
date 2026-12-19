@@ -5,6 +5,9 @@ const { once } = require('node:events');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const vm = require('node:vm');
+const { isPrivateGedRoute } = require('../gedPrivate');
+const { isInstitutionalGedRoute } = require('../gedInstitutional');
+const { isProductionServiceRoute } = require('../productionServiceRuntime');
 const { createIdentityRuntime } = require('../identityRuntime');
 const { PREFIX, isPrivateRhRoute, createRhReadRuntime } = require('../rhReadRuntime');
 
@@ -51,7 +54,7 @@ async function withServer(t, options, run) {
   const fragment = source.match(/const hasPrivateBody = path =>[^\n]+;\r?\napp\.use[^\n]+;\r?\napp\.use[^\n]+;/)?.[0];
   assert.ok(fragment, 'Host private-body routing must remain explicit');
   vm.runInNewContext(fragment, { app, isPrivateRhRoute,
-    isPrivateGedRoute: path => path === '/api/ged/private' || path.startsWith('/api/ged/private/'),
+    isPrivateGedRoute, isInstitutionalGedRoute, isProductionServiceRoute,
     generalJsonBody: express.json({ limit: '50mb' }), generalFormBody: express.urlencoded({ extended: true }) });
   app.use(PREFIX, createRhReadRuntime(options));
   app.post('/synthetic-other', (req, res) => res.json(req.body));

@@ -1,5 +1,6 @@
 const { ADMINISTRATION_TABLE_CONTRACTS, PERMISSIONS } = require('./administrationRegistries');
 const { hasExpectedBigQueryTableContract } = require('./bigQueryTableContract');
+const { bindOutgoingFollowUp } = require('./taskOutgoingFollowUp');
 const { normalizeTaskSourceLinks } = require('./taskExecutionContract');
 
 // Exact internal sources approved for this project; never a generic correspondence grant.
@@ -10,7 +11,7 @@ const validActor = value => typeof value === 'string' && value.trim() === value
   && value.length > 0 && value.length <= 200 && !/[\x00-\x1f\x7f-\x9f]/.test(value);
 const nativeId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,179}$/.test(value);
 
-function createStandardisationEvidenceQualifier({ bigquery, projectId, datasetId, location = 'US' }) {
+function createStandardisationEvidenceQualifier({ bigquery, projectId, datasetId, location = 'US', outgoingBatch }) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(projectId)
     || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(datasetId)) throw Error('TASK_INVALID_TARGET');
   return {
@@ -33,6 +34,8 @@ function createStandardisationEvidenceQualifier({ bigquery, projectId, datasetId
           && rows[0].not_deleted === true && ['to_qualify', 'to_file_dms', 'in_progress', 'closed'].includes(rows[0].status);
       };
       try { if (!await read()) return null; } catch { return null; }
+      const followUp = bindOutgoingFollowUp({ outgoingBatch, permissions, bigquery, projectId, datasetId,
+        location, tenantId, actorId, executionProjectId, reserved: SOURCE_IDS });
       return {
         async readSourceOrigins() {
           const origins = [{ kind: 'correspondence', reference: I18N_CORRESPONDENCE_ID, label: 'TAC-M3S-I18N-20261015-001' }];
@@ -40,15 +43,19 @@ function createStandardisationEvidenceQualifier({ bigquery, projectId, datasetId
             if (await read(TOOLS_CORRESPONDENCE_ID)) origins.push({ kind: 'correspondence', reference: TOOLS_CORRESPONDENCE_ID,
               label: 'TAC-PROD-OUTILS-20261019-001' });
           } catch { /* Unavailable supplementary evidence must not replace the existing I18N source. */ }
+          if (followUp) origins.push(...await followUp.choices());
           return origins;
         },
-        async qualifySources({ source_links, source_origin, context }) {
+        async qualifySources({ source_links, source_origin, context, taskReference, captureOutgoing }) {
           if (context?.execution_kind !== 'project' || context.project_id !== executionProjectId) return false;
           let links, origin;
           try {
             links = normalizeTaskSourceLinks(source_links);
             origin = normalizeTaskSourceLinks([source_origin])[0];
           } catch { return false; }
+          if (followUp && origin.kind === 'correspondence' && !SOURCE_IDS.has(origin.reference)) {
+            return followUp.qualify({ origin, links, context, taskReference, captureOutgoing });
+          }
           const allowed = link => link.kind === 'correspondence' && SOURCE_IDS.has(link.reference)
             && link.reference === origin.reference;
           if (!allowed(origin) || !links.every(allowed)) return false;
