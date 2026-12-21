@@ -1,5 +1,6 @@
 const fs = require('fs/promises');
 const path = require('path');
+const { createReleaseLoader, release } = require('./boussoleRelease');
 
 const BOUSSOLE_ARTIFACT_PATH = path.join(
   __dirname,
@@ -18,21 +19,44 @@ const loadBoussoleArtifact = async (readFile = fs.readFile) => {
 };
 
 const createBoussoleArtifactHandler = ({
+  credentials,
   loadArtifact = loadBoussoleArtifact,
+  usePublished = false,
+  readRelease = createReleaseLoader({
+    credentials,
+    onReady: () => console.info('Boussole V3.5 verified and ready')
+  }),
   logError = (message) => console.error('Boussole artifact error:', message)
-} = {}) => async (req, res) => {
-  try {
-    const content = await loadArtifact();
-    res
-      .type('html')
-      .set('Cache-Control', 'private, no-store')
-      .set('Content-Disposition', 'inline; filename="M3S_Boussole_V3_4.html"')
-      .set('X-Content-Type-Options', 'nosniff');
-    return res.send(content);
-  } catch (error) {
-    logError(error.message);
-    return res.status(500).json({ success: false, error: 'Boussole indisponible' });
-  }
+} = {}) => {
+  let retryAfter = 0;
+  const published = async () => {
+    if (!usePublished || Date.now() < retryAfter) return null;
+    try {
+      return await readRelease();
+    } catch {
+      retryAfter = Date.now() + 30000;
+      logError('BOUSSOLE_V35_UNAVAILABLE_FALLBACK_V34');
+      return null;
+    }
+  };
+  // Confirm storage access at startup. No contents or session data are logged.
+  if (usePublished) void published();
+  return async (req, res) => {
+    try {
+      const current = await published();
+      const content = current || await loadArtifact();
+      const name = current ? release.filename : 'M3S_Boussole_V3_4.html';
+      res
+        .type('html')
+        .set('Cache-Control', 'private, no-store')
+        .set('Content-Disposition', `inline; filename="${name}"`)
+        .set('X-Content-Type-Options', 'nosniff');
+      return res.send(content);
+    } catch {
+      logError('BOUSSOLE_ARTIFACT_UNAVAILABLE');
+      return res.status(500).json({ success: false, error: 'Boussole indisponible' });
+    }
+  };
 };
 
 module.exports = {

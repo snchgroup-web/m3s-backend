@@ -30,7 +30,7 @@ test('renders section and language changes without depending on blob hash naviga
   assert.match(content, /window\.addEventListener\('hashchange',route\)/);
 });
 
-test('current published summary matches its source while old sections remain dated archives', async () => {
+test('V3.4 fallback summary matches its dated source while old sections remain dated archives', async () => {
   const content = await loadBoussoleArtifact();
   const data = JSON.parse(content.match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
   const current = require('../artifacts/programDeliveryCurrentStatus.json');
@@ -88,7 +88,7 @@ test('the HTTP route always requires authentication and forbids caching', () => 
 
   assert.match(
     server,
-    /app\.get\('\/api\/boussole\/latest\/html', authenticateRequest, createBoussoleArtifactHandler\(\)\)/
+    /app\.get\('\/api\/boussole\/latest\/html', authenticateRequest, createBoussoleArtifactHandler\(\{/
   );
 });
 
@@ -136,4 +136,54 @@ test('active mobile tab is centred horizontally on render or resize without scro
   mobile = true;
   context.revealActiveNavigation();
   assert.equal(moves.length, 2);
+});
+
+const { createReleaseLoader, verifyRelease, release } = require('../boussoleRelease');
+
+test('only the pinned HTML is accepted as V3.5', () => {
+  assert.throws(() => verifyRelease(Buffer.from('<html>other content</html>')), /INTEGRITY_ERROR/);
+  assert.throws(() => verifyRelease(null), /INTEGRITY_ERROR/);
+  assert.match(release.name, /^referentiels\/boussole\/M3S_BOUSSOLE_TRILINGUE_V3_5_/);
+});
+
+test('concurrent reads share a verified document and a failed verification can be retried', async () => {
+  let attempts = 0;
+  const load = createReleaseLoader({
+    read: async () => ++attempts,
+    verify(value) {
+      if (value === 1) throw new Error('invalid');
+      return 'checked';
+    }
+  });
+  await assert.rejects(load(), /invalid/);
+  assert.deepEqual(await Promise.all([load(),load()]), ['checked','checked']);
+  assert.equal(await load(), 'checked');
+  assert.equal(attempts, 2);
+});
+
+test('authenticated route keeps private headers for both the release and its fallback', async () => {
+  for (const available of [true, false]) {
+    const headers = {};
+    const response = {
+      type() { return this; },
+      set(k,v) { headers[k] = v; return this; },
+      send(value) { return value; }
+    };
+    const errors = [];
+    const handler = createBoussoleArtifactHandler({
+      usePublished: true,
+      readRelease: async () => {
+        if (!available) throw new Error('private provider details');
+        return 'v35';
+      },
+      loadArtifact: async () => 'v34',
+      logError: code => errors.push(code)
+    });
+    assert.equal(await handler({}, response), available ? 'v35' : 'v34');
+    assert.equal(headers['Cache-Control'], 'private, no-store');
+    assert.equal(headers['X-Content-Type-Options'], 'nosniff');
+    assert.ok(headers['Content-Disposition'].includes(available ? 'V3_5' : 'V3_4'));
+    assert.equal(errors.includes('BOUSSOLE_V35_UNAVAILABLE_FALLBACK_V34'), !available);
+    assert.ok(!errors.join('').includes('provider'));
+  }
 });

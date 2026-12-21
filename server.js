@@ -669,7 +669,12 @@ app.get('/api/intelligence/latest/:artifact(html|pdf|reference)', async (req, re
 });
 
 // The Boussole contains internal governance context and must never be a public static asset.
-app.get('/api/boussole/latest/html', authenticateRequest, createBoussoleArtifactHandler());
+app.get('/api/boussole/latest/html', authenticateRequest, createBoussoleArtifactHandler({
+  credentials: googleCredentials,
+  usePublished: process.env.RAILWAY_ENVIRONMENT_NAME === 'production' &&
+    require('./gedPrivatePolicy').digest(process.env.RAILWAY_PROJECT_ID + '/' + process.env.RAILWAY_SERVICE_ID) ===
+      '193282d45a1acbcd54fb48cfca05bc754fc6780fa1db845ee2b0793dd1ad4686'
+}));
 
 app.get('/api/glossary/registry', authenticateRequest, async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
